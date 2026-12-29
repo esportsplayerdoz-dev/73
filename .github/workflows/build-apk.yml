@@ -1,0 +1,91 @@
+name: Build 73 Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-extract 73-app.zip
+        run: |
+          rm -rf build_src
+          mkdir -p build_src
+          if [ -f "73-app.zip" ]; then
+            unzip -o 73-app.zip -d build_src
+          else
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No 73-app.zip found in repository root."
+              exit 1
+            fi
+            echo "Extracting $ZIP_FILE..."
+            unzip -o "$ZIP_FILE" -d build_src
+          fi
+          ls -la build_src
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Capacitor & Generate Native Android Project
+        working-directory: build_src
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply Custom 73 App Icon & 60 FPS Hardware Acceleration
+        working-directory: build_src
+        run: |
+          # Copy pre-rendered Android launcher icons (pure black background, zero white border)
+          if [ -d "assets/android-icons" ]; then
+            cp -r assets/android-icons/mipmap-* android/app/src/main/res/
+          fi
+
+          # Set adaptive icon background color to pure black (#000000)
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#000000</color>
+          </resources>
+          EOF
+
+          # Remove default Capacitor vector foreground/background drawables so PNG icons render cleanly
+          rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+
+          # Ensure hardware acceleration is explicitly enabled in AndroidManifest.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android:hardwareAccelerated="true"' "$MANIFEST"; then
+            sed -i 's/<application/<application android:hardwareAccelerated="true"/' "$MANIFEST"
+          fi
+
+      - name: Compile Native Android APK with Gradle
+        working-directory: build_src/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          mkdir -p ../../release_out
+          cp app/build/outputs/apk/debug/app-debug.apk ../../release_out/73.apk
+          ls -lh ../../release_out/73.apk
+
+      - name: Upload Installable 73.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 73-android-apk
+          path: release_out/73.apk
+          if-no-files-found: error
